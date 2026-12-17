@@ -21,14 +21,15 @@ import org.fife.ui.rtextarea.RTextScrollPane;
 import org.kordamp.ikonli.fontawesome5.FontAwesomeRegular;
 import org.kordamp.ikonli.fontawesome5.FontAwesomeSolid;
 import org.kordamp.ikonli.swing.FontIcon;
+import org.w3c.dom.Document;
+import org.w3c.dom.Text;
+import org.xhtmlrenderer.simple.XHTMLPanel;
+import org.xhtmlrenderer.simple.extend.XhtmlNamespaceHandler;
 
 import javax.swing.*;
 import javax.swing.border.CompoundBorder;
 import javax.swing.event.ChangeEvent;
 import javax.swing.filechooser.FileNameExtensionFilter;
-import javax.swing.text.BadLocationException;
-import javax.swing.text.Document;
-import javax.swing.text.SimpleAttributeSet;
 import java.awt.*;
 import java.awt.event.*;
 import java.io.BufferedReader;
@@ -436,7 +437,7 @@ public class EspressoPadView extends JPanel {
             model.setTitle(file.getFileName().toString());
             for (ViewModel viewModel : this.viewModels) {
                 if (viewModel.getTitle().equals(model.getTitle()) &&
-                        !file.equals(viewModel.getBackingFile())) {
+                    !file.equals(viewModel.getBackingFile())) {
                     model.setTitle(file.toString());
                     break;
                 }
@@ -471,7 +472,7 @@ public class EspressoPadView extends JPanel {
                 int selected = this.tabPane.getSelectedIndex();
                 FontIcon icon = (FontIcon) this.tabPane.getIconAt(selected);
                 if (icon != null && FontAwesomeSolid.PLUS.getCode() == icon.getIkon().getCode() &&
-                        selected == this.tabPane.getTabCount() - 1) {
+                    selected == this.tabPane.getTabCount() - 1) {
                     JPanel pane = this.createTab(false);
                     String tl = String.format(this.resourceBundle.getString("tab.d"), tabCounter.get());
                     this.tabPane.insertTab(tl, null, pane, null, this.tabPane.getTabCount() - 2);
@@ -485,24 +486,28 @@ public class EspressoPadView extends JPanel {
     }
 
     private void saveFile() {
-        try {
-            ViewModel currentViewModel = this.getCurrentView();
-            Document document = currentViewModel.getResultView().getDocument();
-            String resultText = document.getText(0, document.getLength());
-            Path savedFile = this.editorController.saveFile(currentViewModel);
-            if (savedFile != null) {
-                this.openFile(savedFile);
-                this.tabPane.removeTabAt(this.viewModels.indexOf(currentViewModel));
-                this.setupClosableTabs(savedFile.getFileName().toString());
-                this.viewModels.remove(currentViewModel);
-                this.fileTree.refreshTree();
-                this.getCurrentView()
-                        .getResultView()
-                        .getDocument()
-                        .insertString(0, resultText, new SimpleAttributeSet());
-            }
-        } catch (BadLocationException e) {
-            throw new RuntimeException(e);
+        ViewModel currentViewModel = this.getCurrentView();
+        XHTMLPanel resultView = currentViewModel.getResultView();
+        Document document = resultView.getDocument();
+        String resultText = document.getTextContent();
+        Path savedFile = this.editorController.saveFile(currentViewModel);
+        if (savedFile != null) {
+            this.openFile(savedFile);
+            this.tabPane.removeTabAt(this.viewModels.indexOf(currentViewModel));
+            this.setupClosableTabs(savedFile.getFileName().toString());
+            this.viewModels.remove(currentViewModel);
+            this.fileTree.refreshTree();
+            Document doc = this.getCurrentView()
+                    .getResultView()
+                    .getDocument();
+            Text text = doc.createTextNode(resultText);
+            doc.getElementsByTagName("body").item(0).appendChild(text);
+
+            SwingUtilities.invokeLater(() -> {
+                resultView.setDocument(document, null, new XhtmlNamespaceHandler());
+                resultView.revalidate();
+                resultView.repaint();
+            });
         }
     }
 
@@ -549,7 +554,7 @@ public class EspressoPadView extends JPanel {
             @Override
             public void mouseClicked(MouseEvent e) {
                 if (tabPane.getBoundsAt(tabPane.getSelectedIndex()).contains(e.getPoint()) && tabPane.getTabCount() > 2
-                        && SwingUtilities.isMiddleMouseButton(e)) {
+                    && SwingUtilities.isMiddleMouseButton(e)) {
                     int index = tabPane.indexAtLocation(e.getX(), e.getY());
                     if (index != -1) {
                         String title = tabPane.getTitleAt(index);

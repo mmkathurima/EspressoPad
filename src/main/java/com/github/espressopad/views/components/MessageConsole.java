@@ -1,13 +1,10 @@
 package com.github.espressopad.views.components;
 
 import com.github.espressopad.io.ConsoleOutputStream;
-import com.github.espressopad.utils.LimitLinesDocumentListener;
+import org.w3c.dom.Document;
+import org.xhtmlrenderer.simple.XHTMLPanel;
 
-import javax.swing.event.DocumentListener;
-import javax.swing.text.Document;
-import javax.swing.text.JTextComponent;
 import java.awt.Color;
-import java.io.PrintStream;
 
 /*
  *  Create a simple console to display text messages.
@@ -21,26 +18,17 @@ import java.io.PrintStream;
  *  You can limit the number of lines to hold in the Document.
  */
 public class MessageConsole {
-    private final JTextComponent textComponent;
+    private final XHTMLPanel xhtmlPanel;
     private final Document document;
-    private final boolean isAppend;
-    private DocumentListener limitLinesListener;
 
-    public JTextComponent getTextComponent() {
-        return this.textComponent;
-    }
-
-    public boolean isAppend() {
-        return this.isAppend;
+    public XHTMLPanel getXhtmlPanel() {
+        return this.xhtmlPanel;
     }
 
     public Document getDocument() {
         return this.document;
     }
 
-    public MessageConsole(JTextComponent textComponent) {
-        this(textComponent, true);
-    }
 
     /*
      *	Use the text component specified as a simply console to display
@@ -49,10 +37,9 @@ public class MessageConsole {
      *  The messages can either be appended to the end of the console or
      *  inserted as the first line of the console.
      */
-    public MessageConsole(JTextComponent textComponent, boolean isAppend) {
-        this.textComponent = textComponent;
-        this.document = textComponent.getDocument();
-        this.isAppend = isAppend;
+    public MessageConsole(XHTMLPanel xhtmlPanel) {
+        this.xhtmlPanel = xhtmlPanel;
+        this.document = xhtmlPanel.getDocument();
     }
 
     /*
@@ -60,7 +47,7 @@ public class MessageConsole {
      *  using the default text color and null PrintStream
      */
     public ConsoleOutputStream redirectOut() {
-        return this.redirectOut(null, null);
+        return this.redirectOut(null);
     }
 
     /*
@@ -69,8 +56,8 @@ public class MessageConsole {
      *  is specified the message will be added to the Document before
      *  it is also written to the PrintStream.
      */
-    public ConsoleOutputStream redirectOut(Color textColor, PrintStream printStream) {
-        return new ConsoleOutputStream(this, textColor, printStream);
+    public ConsoleOutputStream redirectOut(Color textColor) {
+        return new ConsoleOutputStream(this, textColor);
     }
 
     /*
@@ -78,7 +65,7 @@ public class MessageConsole {
      *  using the default text color and null PrintStream
      */
     public ConsoleOutputStream redirectErr() {
-        return this.redirectErr(null, null);
+        return this.redirectErr(null);
     }
 
     /*
@@ -87,22 +74,7 @@ public class MessageConsole {
      *  is specified the message will be added to the Document before
      *  it is also written to the PrintStream.
      */
-    public ConsoleOutputStream redirectErr(Color textColor, PrintStream printStream) {
-        return new ConsoleOutputStream(this, textColor, printStream);
-    }
-
-    /*
-     *  To prevent memory from being used up you can control the number of
-     *  lines to display in the console
-     *
-     *  This number can be dynamically changed, but the console will only
-     *  be updated the next time the Document is updated.
-     */
-    public void setMessageLines(int lines) {
-        if (this.limitLinesListener != null)
-            this.document.removeDocumentListener(this.limitLinesListener);
-
-        this.limitLinesListener = new LimitLinesDocumentListener(lines, this.isAppend);
-        this.document.addDocumentListener(this.limitLinesListener);
+    public ConsoleOutputStream redirectErr(Color textColor) {
+        return new ConsoleOutputStream(this, textColor);
     }
 }

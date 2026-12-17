@@ -1,13 +1,18 @@
 package com.github.espressopad.io;
 
 import com.github.espressopad.views.components.MessageConsole;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.xhtmlrenderer.simple.XHTMLPanel;
+import org.xhtmlrenderer.simple.extend.XhtmlNamespaceHandler;
 
-import javax.swing.text.BadLocationException;
-import javax.swing.text.SimpleAttributeSet;
-import javax.swing.text.StyleConstants;
-import java.awt.Color;
+import javax.swing.*;
+import java.awt.*;
 import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.StandardCharsets;
 
 /*
  *	Class to intercept output from a PrintStream and add it to a Document.
@@ -16,118 +21,78 @@ import java.io.PrintStream;
  *  the output source.
  */
 public class ConsoleOutputStream extends ByteArrayOutputStream {
-    private final String EOL = System.lineSeparator();
-    private SimpleAttributeSet attributes;
-    private final PrintStream printStream;
-    private final StringBuffer buffer = new StringBuffer(80);
-    private boolean isFirstLine;
+    private final Document document;
+    private final Element div;
+    private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+    private final CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder();
     private final MessageConsole messageConsole;
+    private boolean isAttached = false;
 
     /*
      *  Specify the option text color and PrintStream
      */
-    public ConsoleOutputStream(MessageConsole messageConsole, Color textColor, PrintStream printStream) {
+    public ConsoleOutputStream(MessageConsole messageConsole, Color textColor) {
+        this.document = messageConsole.getDocument();
+        this.div = document.createElement("div");
+        String style = "white-space: pre-line;";
+        if (textColor != null)
+            style += String.format(" color: #%02X%02X%02X;", textColor.getRed(), textColor.getGreen(), textColor.getBlue());
+        this.div.setAttribute("style", style);
         this.messageConsole = messageConsole;
-        if (textColor != null) {
-            this.attributes = new SimpleAttributeSet();
-            StyleConstants.setForeground(this.attributes, textColor);
-        }
-
-        this.printStream = printStream;
-
-        if (this.messageConsole.isAppend())
-            this.isFirstLine = true;
     }
 
-    /*
-     *  Override this method to intercept the output text. Each line of text
-     *  output will actually involve invoking this method twice:
-     *
-     *  a) for the actual text message
-     *  b) for the newLine string
-     *
-     *  The message will be treated differently depending on whether the line
-     *  will be appended or inserted into the Document
-     */
     @Override
-    public void flush() {
-        String message = this.toString();
-
-        if (message.isEmpty()) return;
-
-        if (this.messageConsole.isAppend())
-            this.handleAppend(message);
-        else
-            this.handleInsert(message);
-
-        this.reset();
+    public synchronized void write(int b) {
+        buffer.write(b);
     }
 
-    /*
-     *	We don't want to have blank lines in the Document. The first line
-     *  added will simply be the message. For additional lines it will be:
-     *
-     *  newLine + message
-     */
-    private void handleAppend(String message) {
-        //  This check is needed in case the text in the Document has been
-        //	cleared. The buffer may contain the EOL string from the previous
-        //  message.
+    @Override
+    public synchronized void write(byte[] b, int off, int len) {
+        buffer.write(b, off, len);
+    }
 
-        if (this.messageConsole.getDocument().getLength() == 0)
-            this.buffer.setLength(0);
-
-        if (this.EOL.equals(message))
-            this.buffer.append(message);
-        else {
-            this.buffer.append(message);
-            this.clearBuffer();
+    @Override
+    public synchronized void flush() {
+        if (buffer.size() == 0) {
+            return;
         }
-    }
 
-    /*
-     *  We don't want to merge the new message with the existing message
-     *  so the line will be inserted as:
-     *
-     *  message + newLine
-     */
-    private void handleInsert(String message) {
-        this.buffer.append(message);
+        byte[] bytes = buffer.toByteArray();
+        ByteBuffer in = ByteBuffer.wrap(bytes);
+        CharBuffer out = CharBuffer.allocate(bytes.length);
 
-        if (this.EOL.equals(message))
-            this.clearBuffer();
-    }
+        // Decode as many complete UTF-8 characters as possible
+        decoder.decode(in, out, false);
+        out.flip();
 
-    /*
-     *  The message and the newLine have been added to the buffer in the
-     *  appropriate order so we can now update the Document and send the
-     *  text to the optional PrintStream.
-     */
-    private void clearBuffer() {
-        //  In case both the standard out and standard err are being redirected
-        //  we need to insert a newline character for the first line only
-
-        if (this.isFirstLine && this.messageConsole.getDocument().getLength() != 0)
-            this.buffer.insert(0, "\n");
-
-        this.isFirstLine = false;
-        String line = this.buffer.toString();
-
-        try {
-            if (this.messageConsole.isAppend()) {
-                int offset = this.messageConsole.getDocument().getLength();
-                this.messageConsole.getDocument().insertString(offset, line, this.attributes);
-                this.messageConsole.getTextComponent().setCaretPosition(this.messageConsole.getDocument().getLength());
-            } else {
-                this.messageConsole.getDocument().insertString(0, line, this.attributes);
-                this.messageConsole.getTextComponent().setCaretPosition(0);
+        if (out.hasRemaining()) {
+            if (!isAttached) {
+                document.getElementsByTagName("body").item(0).appendChild(div);
+                isAttached = true;
             }
-        } catch (BadLocationException e) {
+            div.appendChild(document.createTextNode(out.toString()));
         }
 
-        if (this.printStream != null)
-            this.printStream.print(line);
+        // Retain any incomplete trailing multi-byte UTF-8 bytes for the next flush
+        buffer.reset();
+        if (in.hasRemaining()) {
+            buffer.write(bytes, in.position(), in.remaining());
+        }
+        SwingUtilities.invokeLater(() -> {
+            XHTMLPanel resultView = messageConsole.getXhtmlPanel();
+            resultView.setDocument(document, null, new XhtmlNamespaceHandler());
+            resultView.revalidate();
+            resultView.repaint();
+        });
+    }
 
-        this.buffer.setLength(0);
+    @Override
+    public synchronized void close() {
+        flush();
+        // Flush any final bytes at end-of-stream
+        if (buffer.size() > 0) {
+            div.appendChild(document.createTextNode(buffer.toString(StandardCharsets.UTF_8)));
+            buffer.reset();
+        }
     }
 }

@@ -2,15 +2,15 @@ package com.github.espressopad.models;
 
 import com.github.espressopad.views.components.StatusBar;
 import com.github.espressopad.views.components.TextEditor;
+import org.xhtmlrenderer.simple.XHTMLPanel;
 
-import javax.swing.JTextPane;
-import javax.swing.JPanel;
+import javax.swing.*;
 import java.nio.file.Path;
 
 public class ViewModel {
     private JPanel tab;
     private TextEditor textEditor;
-    private JTextPane resultView;
+    private XHTMLPanel resultView;
     private StatusBar statusBar;
     private Path backingFile = null;
     private String title;
@@ -19,7 +19,7 @@ public class ViewModel {
         this(null, null, null, null, null);
     }
 
-    private ViewModel(JPanel tab, TextEditor textEditor, JTextPane resultView, StatusBar statusBar, String title) {
+    private ViewModel(JPanel tab, TextEditor textEditor, XHTMLPanel resultView, StatusBar statusBar, String title) {
         this.setTextEditor(textEditor);
         this.setResultView(resultView);
         this.setStatusBar(statusBar);
@@ -47,16 +47,14 @@ public class ViewModel {
         this.textEditor = textEditor;
     }
 
-    public JTextPane getResultView() {
+    public XHTMLPanel getResultView() {
         return this.resultView;
     }
 
-    public void setResultView(JTextPane resultView) {
+    public void setResultView(XHTMLPanel resultView) {
         if (resultView == null)
-            resultView = new JTextPane();
+            resultView = new XHTMLPanel();
         this.resultView = resultView;
-        this.resultView.setEditable(false);
-        this.resultView.setContentType("text/html");
     }
 
     public StatusBar getStatusBar() {

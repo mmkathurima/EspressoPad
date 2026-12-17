@@ -19,6 +19,8 @@ import org.fife.ui.autocomplete.AutoCompletion;
 import org.fife.ui.autocomplete.CompletionProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.xhtmlrenderer.simple.XHTMLPanel;
+import org.xhtmlrenderer.simple.extend.XhtmlNamespaceHandler;
 
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
@@ -31,8 +33,9 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.*;
 import java.util.List;
+import java.util.Locale;
+import java.util.ResourceBundle;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
@@ -169,14 +172,16 @@ public class EspressoPadController {
 
     private void setupHoverDocumentation(TextEditor textEditor) {
         textEditor.addMouseMotionListener(new java.awt.event.MouseMotionAdapter() {
-            @Override public void mouseMoved(java.awt.event.MouseEvent e) {
+            @Override
+            public void mouseMoved(java.awt.event.MouseEvent e) {
                 int offset = textEditor.viewToModel2D(e.getPoint());
                 String doc = intelligence.getToolTipText(textEditor, offset);
                 textEditor.setToolTipText(doc);
             }
         });
         textEditor.addMouseListener(new java.awt.event.MouseAdapter() {
-            @Override public void mouseExited(java.awt.event.MouseEvent e) {
+            @Override
+            public void mouseExited(java.awt.event.MouseEvent e) {
                 textEditor.setToolTipText(null);
             }
         });
@@ -266,8 +271,9 @@ public class EspressoPadController {
         for (AbstractButton abstractButton : abstractButtons)
             abstractButton.setEnabled(false);
         String code = viewModel.getTextEditor().getText();
-        JTextPane resultView = viewModel.getResultView();
-        resultView.setText("");
+        XHTMLPanel resultView = viewModel.getResultView();
+        resultView.setDocumentFromString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                                         + "<html xmlns=\"http://w3.org\"><head/><body></body></html>", null, new XhtmlNamespaceHandler());
 
         JProgressBar progressBar = viewModel.getStatusBar().getProgressBar();
         progressBar.setIndeterminate(true);
@@ -278,8 +284,8 @@ public class EspressoPadController {
         this.runExecutor.submit(new Runnable() {
             @Override
             public void run() {
-                try (ConsoleOutputStream consoleOutputStream = stdoutConsole.redirectOut(Color.black, null);
-                     ConsoleOutputStream consoleErrorStream = stderrConsole.redirectErr(new Color(0xB22222), null);
+                try (ConsoleOutputStream consoleOutputStream = stdoutConsole.redirectOut(Color.black);
+                     ConsoleOutputStream consoleErrorStream = stderrConsole.redirectErr(new Color(0xB22222));
                      ConsoleInputStream consoleInputStream = new ConsoleInputStream(viewModel.getStatusBar());
                      PrintStream out = new PrintStream(consoleOutputStream, true);
                      PrintStream errStream = new PrintStream(consoleErrorStream, true);
