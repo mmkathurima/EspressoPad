@@ -1,5 +1,6 @@
 package com.github.espressopad.controller;
 
+import com.github.espressopad.autocomplete.JShellIntelligence;
 import com.github.espressopad.io.ConsoleInputStream;
 import com.github.espressopad.io.ConsoleOutputStream;
 import com.github.espressopad.models.ViewModel;
@@ -15,38 +16,39 @@ import jdk.jshell.JShellException;
 import jdk.jshell.SnippetEvent;
 import jdk.jshell.SourceCodeAnalysis;
 import org.fife.ui.autocomplete.AutoCompletion;
-import org.fife.ui.autocomplete.BasicCompletion;
-import org.fife.ui.autocomplete.Completion;
-import org.fife.ui.autocomplete.DefaultCompletionProvider;
+import org.fife.ui.autocomplete.CompletionProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
-import javax.swing.text.BadLocationException;
 import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.TreePath;
-import java.awt.Color;
-import java.awt.Desktop;
+import java.awt.*;
 import java.awt.event.MouseEvent;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
+import java.util.*;
 import java.util.List;
-import java.util.Locale;
-import java.util.ResourceBundle;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
 public class EspressoPadController {
     private static final JShell shell = JShell.builder().out(null).in(null).err(null).build();
     private final Logger logger = LoggerFactory.getLogger(EspressoPadController.class);
-    private final DefaultCompletionProvider provider = new DefaultCompletionProvider();
+    private final JShellIntelligence intelligence = new JShellIntelligence(shell);
+    private final CompletionProvider provider = this.intelligence.createCompletionProvider();
     private final SerializationUtilities handler = new SerializationUtilities();
     private final ResourceBundle resourceBundle = ResourceBundle.getBundle("messages", Locale.getDefault());
+    private final ExecutorService runExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "espressopad-runner");
+        t.setDaemon(true);
+        return t;
+    });
 
     public static JShell getShell() {
         return shell;
@@ -67,13 +69,14 @@ public class EspressoPadController {
 
     public void setupTextChangeListener(TextEditor textEditor) {
         AutoCompletion ac = new AutoCompletion(this.provider);
-        this.provider.setAutoActivationRules(true, ".");
         ac.setAutoCompleteEnabled(true);
         ac.setAutoActivationEnabled(true);
-        //ac.setShowDescWindow(true);
+        ac.setShowDescWindow(true);
+        ac.setDescriptionWindowSize(480, 280);
         ac.install(textEditor);
         textEditor.addCaretListener(event -> this.setupCaretChangeEvent(textEditor));
         textEditor.getDocument().addDocumentListener(new TextEditorListener(textEditor));
+        this.setupHoverDocumentation(textEditor);
     }
 
     private void setupCaretChangeEvent(TextEditor textEditor) {
@@ -88,13 +91,14 @@ public class EspressoPadController {
     }
 
     private void setupTextChangeEvent(TextEditor textEditor) {
-        Executors.newFixedThreadPool(3).submit(() -> this.onChangeEvent(textEditor));
+        this.runExecutor.submit(() -> this.onChangeEvent(textEditor));
     }
 
     private void onChangeEvent(TextEditor textEditor) {
+        SourceCodeAnalysis sourceCodeAnalysis = shell.sourceCodeAnalysis();
         try {
             textEditor.setDirty(true);
-            SourceCodeAnalysis.CompletionInfo completionInfo = shell.sourceCodeAnalysis()
+            SourceCodeAnalysis.CompletionInfo completionInfo = sourceCodeAnalysis
                     .analyzeCompletion(textEditor.getText());
             while (completionInfo.source() != null && !completionInfo.source().isBlank()) {
                 if (completionInfo.completeness() != SourceCodeAnalysis.Completeness.COMPLETE) break;
@@ -156,27 +160,26 @@ public class EspressoPadController {
                     }
                 }
                 if (!completionInfo.remaining().isBlank())
-                    completionInfo = shell.sourceCodeAnalysis().analyzeCompletion(completionInfo.remaining());
+                    completionInfo = sourceCodeAnalysis.analyzeCompletion(completionInfo.remaining());
                 else break;
             }
         } catch (IllegalStateException e) {
         }
-        try {
-            int lineStartOffsetOfCurrentLine = textEditor.getLineStartOffsetOfCurrentLine();
-            String currentLine = textEditor.getText(lineStartOffsetOfCurrentLine,
-                    textEditor.getCaretPosition() - lineStartOffsetOfCurrentLine);
-            List<SourceCodeAnalysis.Suggestion> suggestions = shell.sourceCodeAnalysis()
-                    .completionSuggestions(currentLine, currentLine.length(), new int[1]);
+    }
 
-            this.provider.clear();
-            List<Completion> completions = new ArrayList<>();
-            for (SourceCodeAnalysis.Suggestion suggestion : suggestions) {
-                completions.add(new BasicCompletion(this.provider, suggestion.continuation()));
+    private void setupHoverDocumentation(TextEditor textEditor) {
+        textEditor.addMouseMotionListener(new java.awt.event.MouseMotionAdapter() {
+            @Override public void mouseMoved(java.awt.event.MouseEvent e) {
+                int offset = textEditor.viewToModel2D(e.getPoint());
+                String doc = intelligence.getToolTipText(textEditor, offset);
+                textEditor.setToolTipText(doc);
             }
-            this.provider.addCompletions(completions);
-        } catch (BadLocationException e) {
-            throw new RuntimeException(e);
-        }
+        });
+        textEditor.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mouseExited(java.awt.event.MouseEvent e) {
+                textEditor.setToolTipText(null);
+            }
+        });
     }
 
     public Path setupTreeMouseListener(FileTree fileTree, MouseEvent event) {
@@ -272,7 +275,7 @@ public class EspressoPadController {
         MessageConsole stderrConsole = new MessageConsole(resultView);
         MessageConsole stdoutConsole = new MessageConsole(resultView);
 
-        Executors.newSingleThreadExecutor().submit(new Runnable() {
+        this.runExecutor.submit(new Runnable() {
             @Override
             public void run() {
                 try (ConsoleOutputStream consoleOutputStream = stdoutConsole.redirectOut(Color.black, null);
