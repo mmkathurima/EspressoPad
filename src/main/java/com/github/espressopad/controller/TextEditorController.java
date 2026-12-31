@@ -22,10 +22,8 @@ import java.awt.*;
 import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.Locale;
 import java.util.ResourceBundle;
-import java.util.regex.Pattern;
 
 public class TextEditorController {
     private FindDialog findDialog;
@@ -64,6 +62,8 @@ public class TextEditorController {
             this.replaceDialog.setVisible(false);
 
         Frame frame = JOptionPane.getFrameForComponent(viewModel.getTextEditor());
+        if (this.findDialog != null)
+            this.findDialog.dispose();
         this.findDialog = new FindDialog(frame, new TextEditorSearchListener(viewModel.getTextEditor(), viewModel.getStatusBar()));
         this.findDialog.setVisible(true);
     }
@@ -72,6 +72,8 @@ public class TextEditorController {
         if (this.findDialog != null && this.findDialog.isVisible())
             this.findDialog.setVisible(false);
         Frame frame = JOptionPane.getFrameForComponent(viewModel.getTextEditor());
+        if (this.replaceDialog != null)
+            this.replaceDialog.dispose();
         this.replaceDialog = new ReplaceDialog(frame, new TextEditorSearchListener(viewModel.getTextEditor(), viewModel.getStatusBar()));
         this.replaceDialog.setVisible(true);
     }
@@ -94,26 +96,20 @@ public class TextEditorController {
                 textEditor.getCaretLineNumber() + 1
         );
         if (goTo != null) {
-            SwingUtilities.invokeLater(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        int y = Integer.parseInt(String.valueOf(goTo)) - 1;
-                        textEditor.getScrollPane().getVerticalScrollBar().setValue(textEditor.yForLine(y));
-                        textEditor.setCaretPosition(textEditor.getLineStartOffset(y));
-                        textEditor.requestFocusInWindow();
-                    } catch (BadLocationException | NumberFormatException e) {
-                        UIManager.getLookAndFeel().provideErrorFeedback(textEditor);
-                        JOptionPane.showMessageDialog(
-                                frame,
-                                TextEditorController.this.resourceBundle.getString("invalid.line"),
-                                TextEditorController.this.resourceBundle.getString("go.to.line"),
-                                JOptionPane.ERROR_MESSAGE
-                        );
-                        throw new RuntimeException(e);
-                    }
-                }
-            });
+            try {
+                int line = Integer.parseInt(String.valueOf(goTo).trim()) - 1;
+                // Moving the caret also scrolls it into view.
+                textEditor.setCaretPosition(textEditor.getLineStartOffset(line));
+                textEditor.requestFocusInWindow();
+            } catch (BadLocationException | NumberFormatException e) {
+                UIManager.getLookAndFeel().provideErrorFeedback(textEditor);
+                JOptionPane.showMessageDialog(
+                        frame,
+                        this.resourceBundle.getString("invalid.line"),
+                        this.resourceBundle.getString("go.to.line"),
+                        JOptionPane.ERROR_MESSAGE
+                );
+            }
         }
     }
 
@@ -123,7 +119,7 @@ public class TextEditorController {
                 int currentLineStart = textEditor.getLineStartOffsetOfCurrentLine();
                 int currentLineEnd = textEditor.getLineEndOffsetOfCurrentLine();
                 String currentText = textEditor.getText(currentLineStart, currentLineEnd - currentLineStart);
-                if (Pattern.compile("^(.*)$", Pattern.MULTILINE).split(currentText).length == 0)
+                if (!currentText.endsWith("\n")) // the last line has no terminator
                     currentText = "\n" + currentText;
                 textEditor.insert(currentText, currentLineEnd);
             } else textEditor.insert(String.format("\n%s", textEditor.getSelectedText()), textEditor.getSelectionEnd());
@@ -144,7 +140,7 @@ public class TextEditorController {
         int start, end;
         if (textEditor.getSelectedText() == null) {
             start = 0;
-            end = textEditor.getText().length() - 1;
+            end = textEditor.getDocument().getLength();
         } else {
             start = textEditor.getSelectionStart();
             end = textEditor.getSelectionEnd();
@@ -160,47 +156,56 @@ public class TextEditorController {
         }
     }
 
-    /**
-     * NOTE: Never call this method
-     */
+    /** Saves to the backing file, asking for one if needed. Returns null if nothing was saved. */
     public Path saveFile(ViewModel viewModel) {
-        try {
-            Path backingFile = viewModel.getBackingFile();
-            if (backingFile == null)
-                backingFile = this.saveFileAs(viewModel);
-            else
-                try (BufferedWriter writer = Files.newBufferedWriter(backingFile, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                    writer.write(viewModel.getTextEditor().getText());
-                }
-            viewModel.getTextEditor().setDirty(false);
-            return backingFile;
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
+        Path backingFile = viewModel.getBackingFile();
+        if (backingFile == null)
+            return this.saveFileAs(viewModel);
+        return this.write(viewModel, backingFile);
     }
 
-    /**
-     * NOTE: Never call this method
-     */
+    /** Returns the chosen file, or null if the user cancelled or the file could not be written. */
     public Path saveFileAs(ViewModel viewModel) {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setCurrentDirectory(Utilities.validateDefaultDirectory().toFile());
+        chooser.setFileFilter(new FileNameExtensionFilter(this.resourceBundle.getString("jsh.file"), "jsh"));
+        if (chooser.showSaveDialog(viewModel.getTab()) != JFileChooser.APPROVE_OPTION)
+            return null;
+
+        Path path = chooser.getSelectedFile().toPath().toAbsolutePath();
+        String fileName = path.getFileName().toString();
+        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".jsh"))
+            path = path.resolveSibling(fileName + ".jsh");
+
+        if (Files.exists(path) && !this.confirmOverwrite(viewModel, path))
+            return null;
+        return this.write(viewModel, path);
+    }
+
+    private boolean confirmOverwrite(ViewModel viewModel, Path path) {
+        String message = this.resourceBundle.containsKey("overwrite.file.s")
+                ? this.resourceBundle.getString("overwrite.file.s") : "Replace the existing file %s?";
+        return JOptionPane.showConfirmDialog(
+                viewModel.getTab(),
+                String.format(message, path.getFileName()),
+                this.resourceBundle.getString("save.file.as"),
+                JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION;
+    }
+
+    private Path write(ViewModel viewModel, Path path) {
         try {
-            JFileChooser chooser = new JFileChooser();
-            chooser.setCurrentDirectory(Utilities.validateDefaultDirectory().toFile());
-            chooser.setFileFilter(new FileNameExtensionFilter(this.resourceBundle.getString("jsh.file"), "jsh"));
-            if (chooser.showSaveDialog(viewModel.getTab()) == JFileChooser.APPROVE_OPTION) {
-                Path selectedFile = chooser.getSelectedFile().toPath();
-                String fileName = String.format("%s.jsh", selectedFile.getFileName());
-                Path path = selectedFile.getParent().resolve(fileName);
-                try (BufferedWriter writer = Files.newBufferedWriter(selectedFile, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                    writer.write(viewModel.getTextEditor().getText());
-                }
-                viewModel.getTextEditor().setDirty(false);
-                return path;
-            }
+            Files.writeString(path, viewModel.getTextEditor().getText());
+            viewModel.getTextEditor().setDirty(false);
+            return path;
         } catch (IOException e) {
-            throw new RuntimeException(e);
+            JOptionPane.showMessageDialog(
+                    viewModel.getTab(),
+                    e.toString(),
+                    this.resourceBundle.getString("save.file"),
+                    JOptionPane.ERROR_MESSAGE
+            );
+            return null;
         }
-        return null;
     }
 
     private class TextEditorSearchListener implements SearchListener {

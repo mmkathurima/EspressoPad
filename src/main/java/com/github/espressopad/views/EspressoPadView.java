@@ -21,10 +21,6 @@ import org.fife.ui.rtextarea.RTextScrollPane;
 import org.kordamp.ikonli.fontawesome5.FontAwesomeRegular;
 import org.kordamp.ikonli.fontawesome5.FontAwesomeSolid;
 import org.kordamp.ikonli.swing.FontIcon;
-import org.w3c.dom.Document;
-import org.w3c.dom.Text;
-import org.xhtmlrenderer.simple.XHTMLPanel;
-import org.xhtmlrenderer.simple.extend.XhtmlNamespaceHandler;
 
 import javax.swing.*;
 import javax.swing.border.CompoundBorder;
@@ -32,13 +28,10 @@ import javax.swing.event.ChangeEvent;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.*;
 import java.awt.event.*;
-import java.io.BufferedReader;
-import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -52,11 +45,13 @@ public class EspressoPadView extends JPanel {
     private final JMenuBar menuBar = new JMenuBar();
     private JButton runBtn;
     private JMenuItem runMenuItem;
+    private JButton stopBtn;
+    private JMenuItem stopMenuItem;
     private final List<ViewModel> viewModels = new ArrayList<>();
     private final TextEditorController editorController = new TextEditorController();
     private final SerializationUtilities handler = new SerializationUtilities();
     private final JFrame frame;
-    private boolean ignore = false;
+    private boolean ignoreTabChanges = false;
     private SettingsModel settings;
     private final ResourceBundle resourceBundle = ResourceBundle.getBundle("messages", Locale.getDefault());
     private FileTree fileTree;
@@ -64,6 +59,8 @@ public class EspressoPadView extends JPanel {
 
     public EspressoPadView(JFrame frame) {
         this.frame = frame;
+        // Closing is handled by exit(), which the user can cancel.
+        this.frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         this.frame.addWindowListener(new WindowClosingListener());
         this.settings = this.handler.parseSettingsXml();
         try {
@@ -76,11 +73,11 @@ public class EspressoPadView extends JPanel {
                  IllegalAccessException ioe) {
             throw new RuntimeException(ioe);
         }
-        this.createTab(false);
+        this.createTab();
         this.addTabButton();
         this.setupInterface();
         this.setupMiddleMouseListener();
-        this.controller.addArtifactsAndImports(EspressoPadController.getShell());
+        this.controller.initializeAnalysisShell();
     }
 
     private void setupInterface() {
@@ -103,7 +100,6 @@ public class EspressoPadView extends JPanel {
                 Path file = EspressoPadView.this.controller.setupTreeMouseListener(EspressoPadView.this.fileTree, e);
                 if (file != null) {
                     EspressoPadView.this.openFile(file);
-                    EspressoPadView.this.closeAllDuplicateTabs();
                 }
             }
         });
@@ -132,12 +128,13 @@ public class EspressoPadView extends JPanel {
             String themeLocation = this.settings.getTheme();
             Font font = this.settings.getFont();
             boolean wordWrap = this.settings.isWordWrap();
-            textEditor.setFont(font);
             textEditor.setLineWrap(wordWrap);
             try (InputStream in = this.getClass().getResourceAsStream(themeLocation)) {
-                Theme theme = Theme.load(in);
-                theme.apply(textEditor);
+                if (in != null)
+                    Theme.load(in).apply(textEditor);
             }
+            // Applied after the theme, which would otherwise replace the chosen font.
+            textEditor.setFont(font);
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
@@ -146,7 +143,7 @@ public class EspressoPadView extends JPanel {
     private void setupToolBar() {
         JButton newFileBtn = new JButton(FontIcon.of(FontAwesomeSolid.FILE, 15));
         newFileBtn.setToolTipText(this.resourceBundle.getString("new.file"));
-        newFileBtn.addActionListener(event -> this.createTab(true));
+        newFileBtn.addActionListener(event -> this.createTab());
         this.toolBar.add(newFileBtn);
 
         JButton openFileBtn = new JButton(FontIcon.of(FontAwesomeSolid.FOLDER_OPEN, 15));
@@ -199,9 +196,14 @@ public class EspressoPadView extends JPanel {
 
         this.runBtn = new JButton(FontIcon.of(FontAwesomeSolid.PLAY, 15));
         this.runBtn.setToolTipText(this.resourceBundle.getString("run"));
-        this.runBtn.addActionListener(event ->
-                this.controller.run(this.getCurrentView(), new AbstractButton[]{this.runBtn, this.runMenuItem}));
+        this.runBtn.addActionListener(event -> this.run());
         this.toolBar.add(this.runBtn);
+
+        this.stopBtn = new JButton(FontIcon.of(FontAwesomeSolid.STOP, 15));
+        this.stopBtn.setToolTipText(this.text("stop", "Stop"));
+        this.stopBtn.addActionListener(event -> this.controller.stop());
+        this.stopBtn.setEnabled(false);
+        this.toolBar.add(this.stopBtn);
 
         this.toolBar.addSeparator();
 
@@ -215,7 +217,7 @@ public class EspressoPadView extends JPanel {
         JMenuItem newFileItem = new JMenuItem(this.resourceBundle.getString("new.file"));
         newFileItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_N, ctrlDownMask));
         newFileItem.setMnemonic('N');
-        newFileItem.addActionListener(event -> this.createTab(true));
+        newFileItem.addActionListener(event -> this.createTab());
         fileMenu.add(newFileItem);
 
         JMenuItem openFileItem = new JMenuItem(this.resourceBundle.getString("open.file"));
@@ -334,9 +336,14 @@ public class EspressoPadView extends JPanel {
 
         JMenu runMenu = new JMenu(this.resourceBundle.getString("run"));
         this.runMenuItem = new JMenuItem(this.resourceBundle.getString("run"));
-        this.runMenuItem.addActionListener(event ->
-                this.controller.run(this.getCurrentView(), new AbstractButton[]{this.runMenuItem, this.runBtn}));
+        this.runMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0));
+        this.runMenuItem.addActionListener(event -> this.run());
         runMenu.add(this.runMenuItem);
+        this.stopMenuItem = new JMenuItem(this.text("stop", "Stop"));
+        this.stopMenuItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_F5, InputEvent.SHIFT_DOWN_MASK));
+        this.stopMenuItem.addActionListener(event -> this.controller.stop());
+        this.stopMenuItem.setEnabled(false);
+        runMenu.add(this.stopMenuItem);
 
         JMenu toolsMenu = new JMenu(this.resourceBundle.getString("tools"));
         JMenuItem settingsMenuItem = new JMenuItem(this.resourceBundle.getString("settings"));
@@ -344,7 +351,8 @@ public class EspressoPadView extends JPanel {
                     this.settings = this.handler.parseSettingsXml();
                     new SettingsView(
                             this.viewModels.stream().map(ViewModel::getTextEditor).collect(Collectors.toList()),
-                            this.settings
+                            this.settings,
+                            this.controller
                     ).show();
                 }
         );
@@ -363,34 +371,63 @@ public class EspressoPadView extends JPanel {
         this.frame.setJMenuBar(this.menuBar);
     }
 
+    private void run() {
+        this.controller.run(this.getCurrentView(),
+                new AbstractButton[]{this.runBtn, this.runMenuItem},
+                new AbstractButton[]{this.stopBtn, this.stopMenuItem});
+    }
+
+    /**
+     * For messages added after the bundle was written.
+     */
+    private String text(String key, String fallback) {
+        return this.resourceBundle.containsKey(key) ? this.resourceBundle.getString(key) : fallback;
+    }
+
     private ViewModel getCurrentView() {
-        return this.viewModels.get(this.tabPane.getSelectedIndex());
+        return this.viewFor(this.tabPane.getSelectedComponent());
+    }
+
+    private ViewModel viewFor(Component tab) {
+        return this.viewModels.stream()
+                .filter(viewModel -> viewModel.getTab() == tab)
+                .findFirst()
+                .orElseThrow(IllegalStateException::new);
     }
 
     private TextEditor getCurrentTextEditor() {
         return this.getCurrentView().getTextEditor();
     }
 
-    private JPanel createTab(boolean prepend) {
-        String title;
-        if (this.tabPane.getTabCount() > 1)
-            title = String.format(this.resourceBundle.getString("tab.d"), tabCounter.incrementAndGet());
-        else title = this.resourceBundle.getString("tab1");
+    private void createTab() {
         ViewModel model = new ViewModel();
-        model.setTitle(title);
+        model.setTitle(this.viewModels.isEmpty()
+                ? this.resourceBundle.getString("tab1")
+                : String.format(this.resourceBundle.getString("tab.d"), tabCounter.incrementAndGet()));
         this.setupTab(model);
+        this.setupTextEditorAppearance(model.getTextEditor());
+        this.addTab(model);
+    }
 
-        JPanel tab = model.getTab();
-        TextEditor textEditor = model.getTextEditor();
-        if (!prepend)
-            this.tabPane.addTab(title, tab);
-        else this.tabPane.insertTab(title, null, tab, null, this.tabPane.getTabCount() - 1);
-
-        this.setupClosableTabs(title);
-        this.setupTextEditorAppearance(textEditor);
-        this.controller.setupTextChangeListener(textEditor);
+    /**
+     * Adds the tab before the "+" tab (if present) and selects it.
+     */
+    private void addTab(ViewModel model) {
+        // The "+" tab is added after the first document, so every later tab goes in front of it.
+        int index = this.viewModels.isEmpty() ? 0 : this.tabPane.getTabCount() - 1;
         this.viewModels.add(model);
-        return tab;
+        this.controller.setupTextChangeListener(model.getTextEditor());
+
+        boolean wasIgnoring = this.ignoreTabChanges;
+        this.ignoreTabChanges = true;
+        try {
+            this.tabPane.insertTab(model.getTitle(), null, model.getTab(), null, index);
+            this.setupClosableTabs(model);
+            this.tabPane.setSelectedComponent(model.getTab());
+        } finally {
+            this.ignoreTabChanges = wasIgnoring;
+        }
+        model.getTextEditor().requestFocusInWindow();
     }
 
     private void setupTab(ViewModel model) {
@@ -409,6 +446,7 @@ public class EspressoPadView extends JPanel {
         model.getTextEditor().setScrollPane(scrollPane);
         DefaultDockable textDock = Utilities.createDockable(scrollPane, model.getTitle());
         frontend.addDockable("document", textDock);
+        model.getTab().putClientProperty("document.dockable", textDock);
         frontend.setHideable(textDock, false);
         station.drop(textDock, new SplitDockProperty(0, 0, 1, .6));
         DefaultDockable dockable = Utilities.createDockable(panel, this.resourceBundle.getString("results"));
@@ -417,7 +455,7 @@ public class EspressoPadView extends JPanel {
         frontend.setHideable(dockable, false);
         station.drop(dockable, new SplitDockProperty(0, .75, 1, .4));
         model.getTab().add(station, BorderLayout.CENTER);
-        model.getTextEditor().requestFocusInWindow();
+        model.getTab().putClientProperty("dock.frontend", frontend);
     }
 
     private void openFile() {
@@ -426,38 +464,55 @@ public class EspressoPadView extends JPanel {
         chooser.setFileFilter(new FileNameExtensionFilter(this.resourceBundle.getString("jsh.file"), "jsh"));
         if (chooser.showOpenDialog(this.frame) == JFileChooser.APPROVE_OPTION) {
             this.openFile(chooser.getSelectedFile().toPath());
-            this.closeAllDuplicateTabs();
         }
     }
 
-    private JPanel openFile(Path file) {
-        ViewModel model = new ViewModel();
-        try {
-            model.setBackingFile(file);
-            model.setTitle(file.getFileName().toString());
-            for (ViewModel viewModel : this.viewModels) {
-                if (viewModel.getTitle().equals(model.getTitle()) &&
-                    !file.equals(viewModel.getBackingFile())) {
-                    model.setTitle(file.toString());
-                    break;
-                }
-            }
-            this.setupTab(model);
-            JPanel tab = model.getTab();
-            TextEditor textEditor = model.getTextEditor();
-            try (BufferedReader reader = Files.newBufferedReader(file)) {
-                textEditor.setText(reader.lines().collect(Collectors.joining("\n")));
-            }
-            this.setupTextEditorAppearance(textEditor);
-            this.tabPane.insertTab(model.getTitle(), null, tab, null, this.tabPane.getTabCount() - 1);
-            this.tabPane.setSelectedComponent(tab);
-            this.setupClosableTabs(model.getTitle());
-            this.controller.setupTextChangeListener(textEditor);
-            this.viewModels.add(model);
-            return tab;
-        } catch (IOException e) {
-            throw new RuntimeException(e);
+    private void openFile(Path file) {
+        Path path = file.toAbsolutePath().normalize();
+        ViewModel open = this.findByFile(path);
+        if (open != null) {
+            this.tabPane.setSelectedComponent(open.getTab());
+            return;
         }
+
+        String content;
+        try {
+            content = Files.readString(path).replace("\r\n", "\n");
+        } catch (IOException e) {
+            JOptionPane.showMessageDialog(this.frame, e.toString(),
+                    this.resourceBundle.getString("open.file"), JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+
+        ViewModel model = new ViewModel();
+        model.setBackingFile(path);
+        model.setTitle(this.titleFor(path, model));
+        this.setupTab(model);
+        TextEditor textEditor = model.getTextEditor();
+        textEditor.setText(content);
+        textEditor.setCaretPosition(0);
+        textEditor.discardAllEdits(); // otherwise "undo" would empty the newly opened file
+        textEditor.setDirty(false);
+        this.setupTextEditorAppearance(textEditor);
+        this.addTab(model);
+    }
+
+    private ViewModel findByFile(Path path) {
+        return this.viewModels.stream()
+                .filter(viewModel -> viewModel.getBackingFile() != null
+                                     && path.equals(viewModel.getBackingFile().toAbsolutePath().normalize()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    /**
+     * The file name, or the whole path if another tab already uses that name.
+     */
+    private String titleFor(Path file, ViewModel owner) {
+        String name = file.getFileName().toString();
+        boolean taken = this.viewModels.stream()
+                .anyMatch(viewModel -> viewModel != owner && name.equals(viewModel.getTitle()));
+        return taken ? file.toString() : name;
     }
 
     private void addTabButton() {
@@ -466,65 +521,55 @@ public class EspressoPadView extends JPanel {
     }
 
     private void tabStateChanged(ChangeEvent e) {
-        if (!this.ignore) {
-            this.ignore = true;
-            try {
-                int selected = this.tabPane.getSelectedIndex();
-                FontIcon icon = (FontIcon) this.tabPane.getIconAt(selected);
-                if (icon != null && FontAwesomeSolid.PLUS.getCode() == icon.getIkon().getCode() &&
-                    selected == this.tabPane.getTabCount() - 1) {
-                    JPanel pane = this.createTab(false);
-                    String tl = String.format(this.resourceBundle.getString("tab.d"), tabCounter.get());
-                    this.tabPane.insertTab(tl, null, pane, null, this.tabPane.getTabCount() - 2);
-                    this.tabPane.setSelectedComponent(pane);
-                    this.setupClosableTabs(tl);
-                }
-            } finally {
-                this.ignore = false;
-            }
+        if (!this.ignoreTabChanges && this.tabPane.getSelectedIndex() == this.tabPane.getTabCount() - 1) {
+            this.createTab();
         }
     }
 
     private void saveFile() {
-        ViewModel currentViewModel = this.getCurrentView();
-        XHTMLPanel resultView = currentViewModel.getResultView();
-        Document document = resultView.getDocument();
-        String resultText = document.getTextContent();
-        Path savedFile = this.editorController.saveFile(currentViewModel);
-        if (savedFile != null) {
-            this.openFile(savedFile);
-            this.tabPane.removeTabAt(this.viewModels.indexOf(currentViewModel));
-            this.setupClosableTabs(savedFile.getFileName().toString());
-            this.viewModels.remove(currentViewModel);
-            this.fileTree.refreshTree();
-            Document doc = this.getCurrentView()
-                    .getResultView()
-                    .getDocument();
-            Text text = doc.createTextNode(resultText);
-            doc.getElementsByTagName("body").item(0).appendChild(text);
+        this.save(this.getCurrentView());
+    }
 
-            SwingUtilities.invokeLater(() -> {
-                resultView.setDocument(document, null, new XhtmlNamespaceHandler());
-                resultView.revalidate();
-                resultView.repaint();
-            });
-        }
+    /**
+     * Returns false if the document was not saved.
+     */
+    private boolean save(ViewModel model) {
+        Path savedFile = this.editorController.saveFile(model);
+        if (savedFile == null) return false;
+        this.afterSave(model, savedFile);
+        return true;
     }
 
     private void saveFileAs() {
-        ViewModel currentViewModel = this.getCurrentView();
-        Path savedFile = this.editorController.saveFileAs(currentViewModel);
-        if (savedFile != null) {
-            this.openFile(savedFile);
-            this.fileTree.refreshTree();
-        }
+        ViewModel model = this.getCurrentView();
+        Path savedFile = this.editorController.saveFileAs(model);
+        if (savedFile != null) this.afterSave(model, savedFile);
     }
 
-    private void setupClosableTabs(String title) {
-        int index = this.tabPane.indexOfTab(title);
+    /**
+     * Renames the tab in place, which keeps the undo history, caret and results.
+     */
+    private void afterSave(ViewModel model, Path file) {
+        Path path = file.toAbsolutePath().normalize();
+        if (!path.equals(model.getBackingFile())) {
+            // Another tab showing the overwritten file is now stale; keep it only if it has unsaved edits.
+            ViewModel other = this.findByFile(path);
+            if (other != null && other != model && !other.getTextEditor().isDirty()) this.removeTab(other);
+
+            model.setBackingFile(path);
+            model.setTitle(this.titleFor(path, model));
+            this.tabPane.setTitleAt(this.tabPane.indexOfComponent(model.getTab()), model.getTitle());
+            this.setupClosableTabs(model);
+            ((DefaultDockable) model.getTab().getClientProperty("document.dockable")).setTitleText(model.getTitle());
+        }
+        this.fileTree.refreshTree();
+    }
+
+    private void setupClosableTabs(ViewModel model) {
+        int index = this.tabPane.indexOfComponent(model.getTab());
         JPanel pnlTab = new JPanel(new GridBagLayout());
         pnlTab.setOpaque(false);
-        JLabel lblTitle = new JLabel(title);
+        JLabel lblTitle = new JLabel(model.getTitle());
         JButton btnClose = new JButton();
         btnClose.setIcon(FontIcon.of(FontAwesomeSolid.TIMES, 12));
         CompoundBorder border = BorderFactory.createCompoundBorder(BorderFactory
@@ -532,7 +577,7 @@ public class EspressoPadView extends JPanel {
         btnClose.setBorder(border);
         btnClose.setContentAreaFilled(false);
         btnClose.setFocusable(false);
-        btnClose.addActionListener(e -> this.removeTabByTitle(title));
+        btnClose.addActionListener(e -> this.closeTab(model));
 
         GridBagConstraints gbc = new GridBagConstraints();
         gbc.gridx = 0;
@@ -553,99 +598,75 @@ public class EspressoPadView extends JPanel {
         this.tabPane.addMouseListener(new MouseAdapter() {
             @Override
             public void mouseClicked(MouseEvent e) {
-                if (tabPane.getBoundsAt(tabPane.getSelectedIndex()).contains(e.getPoint()) && tabPane.getTabCount() > 2
-                    && SwingUtilities.isMiddleMouseButton(e)) {
-                    int index = tabPane.indexAtLocation(e.getX(), e.getY());
-                    if (index != -1) {
-                        String title = tabPane.getTitleAt(index);
-                        tabPane.removeTabAt(index);
-                        tabPane.setSelectedComponent(tabPane.getComponentAt(tabPane.getTabCount() - 2));
-                        for (Iterator<ViewModel> iterator = viewModels.iterator(); iterator.hasNext(); ) {
-                            ViewModel viewModel = iterator.next();
-                            if (viewModel.getTitle().equals(title))
-                                iterator.remove();
-                        }
-                    }
+                if (!SwingUtilities.isMiddleMouseButton(e)) return;
+                int index = tabPane.indexAtLocation(e.getX(), e.getY());
+                // The last tab is the "+" button.
+                if (index >= 0 && index < tabPane.getTabCount() - 1) {
+                    closeTab(viewFor(tabPane.getComponentAt(index)));
                 }
             }
         });
     }
 
     private void removeCurrentTab() {
-        if (this.tabPane.getTabCount() <= 2) return;
-        this.viewModels.remove(this.tabPane.getSelectedIndex());
-        this.tabPane.remove(this.tabPane.getSelectedComponent());
-        this.tabPane.setSelectedComponent(this.tabPane.getComponentAt(this.tabPane.getTabCount() - 2));
+        this.closeTab(this.getCurrentView());
     }
 
-    private void removeTabByTitle(String title) {
-        if (this.tabPane.getTabCount() <= 2) return;
-        for (Iterator<ViewModel> iterator = this.viewModels.iterator(); iterator.hasNext(); ) {
-            ViewModel viewModel = iterator.next();
-            if (viewModel.getTitle().equals(title)) {
-                iterator.remove();
-                this.tabPane.remove(viewModel.getTab());
+    /**
+     * Closes a document at the user's request, offering to save it first. One document always stays open.
+     */
+    private void closeTab(ViewModel model) {
+        if (this.viewModels.size() <= 1) return;
+        if (model.getTextEditor().isDirty()) {
+            String name = model.getBackingFile() != null ? model.getBackingFile().toString() : model.getTitle();
+            int choice = new SavePromptDialog(this.frame, Collections.singletonList(name)).getResult();
+            if (choice == JOptionPane.YES_OPTION) {
+                if (!this.save(model)) return;
+            } else if (choice != JOptionPane.NO_OPTION) {
+                return;
             }
         }
-        this.tabPane.setSelectedComponent(this.tabPane.getComponentAt(this.tabPane.getTabCount() - 2));
+        this.removeTab(model);
     }
 
-    private void closeAllDuplicateTabs() {
-        String selectedTitle = this.tabPane.getTitleAt(this.tabPane.getSelectedIndex());
-        Set<String> checker = new HashSet<>();
-        for (int i = 0; i < this.tabPane.getTabCount(); i++) {
-            if (!checker.add(this.tabPane.getTitleAt(i)))
-                this.tabPane.removeTabAt(i);
+    private void removeTab(ViewModel model) {
+        // Removing a tab can momentarily select "+", which must not open a new document.
+        this.ignoreTabChanges = true;
+        try {
+            this.viewModels.remove(model);
+            this.tabPane.remove(model.getTab());
+            // Each tab has its own docking frontend, which otherwise stays registered for ever.
+            ((DockFrontend) model.getTab().getClientProperty("dock.frontend")).getController().kill();
+            if (this.tabPane.getSelectedIndex() == this.tabPane.getTabCount() - 1) {
+                this.tabPane.setSelectedIndex(this.tabPane.getTabCount() - 2);
+            }
+        } finally {
+            this.ignoreTabChanges = false;
         }
-        checker.clear();
-        for (Iterator<ViewModel> iterator = this.viewModels.iterator(); iterator.hasNext(); ) {
-            ViewModel viewModel = iterator.next();
-            Path backingFile = viewModel.getBackingFile();
-            if (backingFile != null && !checker.add(backingFile.toString()))
-                iterator.remove();
-        }
-        this.tabPane.setSelectedIndex(this.tabPane.indexOfTab(selectedTitle));
     }
 
     private boolean checkUnsaved() {
-        List<ViewModel> unsavedViewModels = this.viewModels.stream()
+        List<ViewModel> unsaved = this.viewModels.stream()
                 .filter(viewModel -> viewModel.getTextEditor().isDirty())
                 .collect(Collectors.toList());
+        if (unsaved.isEmpty()) return true;
 
-        try {
-            if (!unsavedViewModels.isEmpty()) {
-                List<String> unsavedFiles = new ArrayList<>();
-                for (int i = 0; i < this.viewModels.size(); i++) {
-                    ViewModel viewModel = this.viewModels.get(i);
-                    Path backingFile = viewModel.getBackingFile();
-                    if (viewModel.getTextEditor().isDirty()) {
-                        if (backingFile != null)
-                            unsavedFiles.add(viewModel.getBackingFile().toString());
-                        else unsavedFiles.add(this.tabPane.getTitleAt(i));
-                    }
+        List<String> names = unsaved.stream()
+                .map(viewModel -> viewModel.getBackingFile() != null
+                        ? viewModel.getBackingFile().toString() : viewModel.getTitle())
+                .collect(Collectors.toList());
+        switch (new SavePromptDialog(this.frame, names).getResult()) {
+            case JOptionPane.YES_OPTION:
+                for (ViewModel model : unsaved) {
+                    this.tabPane.setSelectedComponent(model.getTab()); // show which file is being saved
+                    if (!this.save(model)) return false; // cancelled or failed, so don't exit
                 }
-                switch (new SavePromptDialog(this.frame, unsavedFiles).getResult()) {
-                    case JOptionPane.YES_OPTION:
-                        for (ViewModel unsavedFile : unsavedViewModels) {
-                            Path backingFile = unsavedFile.getBackingFile();
-                            if (backingFile != null)
-                                try (BufferedWriter writer = Files.newBufferedWriter(backingFile, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                                    writer.write(unsavedFile.getTextEditor().getText());
-                                }
-                            else this.editorController.saveFileAs(unsavedFile);
-                        }
-                        return true;
-                    case JOptionPane.NO_OPTION:
-                        return true;
-                    case JOptionPane.CANCEL_OPTION:
-                    case JOptionPane.CLOSED_OPTION:
-                        return false;
-                }
-            }
-        } catch (IOException e) {
-            throw new RuntimeException(e);
+                return true;
+            case JOptionPane.NO_OPTION:
+                return true;
+            default:
+                return false;
         }
-        return true;
     }
 
     private void exit() {
@@ -677,8 +698,10 @@ public class EspressoPadView extends JPanel {
 
         @Override
         public void hidden(DockFrontend dockFrontend, Dockable dockable) {
-            if (dockable == this.fileTreeDockable)
+            if (dockable == this.fileTreeDockable) {
                 EspressoPadView.this.toolBar.add(this.showFileTree);
+                EspressoPadView.this.toolBar.revalidate();
+            }
         }
 
         @Override

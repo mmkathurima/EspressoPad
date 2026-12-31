@@ -1,11 +1,10 @@
 package com.github.espressopad.views;
 
-import com.github.espressopad.controller.EspressoPadController;
 import com.github.espressopad.controller.SettingsController;
-import com.github.espressopad.models.ArtifactModel;
+import com.github.espressopad.execution.ScriptEnvironment;
 import com.github.espressopad.models.SettingsModel;
-import com.github.espressopad.utils.Utilities;
 import com.github.espressopad.utils.SerializationUtilities;
+import com.github.espressopad.utils.Utilities;
 import com.github.espressopad.views.components.PlaceHolderTextField;
 import com.github.espressopad.views.components.TextEditor;
 import com.squareup.tools.maven.resolution.ResolvedArtifact;
@@ -25,8 +24,12 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.*;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 public class SettingsView {
     private final Logger logger = LoggerFactory.getLogger(SettingsView.class);
@@ -68,12 +71,14 @@ public class SettingsView {
     private JComboBox<UIManager.LookAndFeelInfo> lafComboBox;
     private JComboBox<String> textEditorThemeComboBox;
     private final List<TextEditor> textEditors;
+    private final ScriptEnvironment environment;
     private final DefaultListModel<String> searchResultsModel = new DefaultListModel<>();
     private final DefaultListModel<String> installedArtifactModel = new DefaultListModel<>();
     private final DefaultListModel<String> importsModel = new DefaultListModel<>();
     private JCheckBox wordWrapCheck;
 
-    public SettingsView(List<TextEditor> textEditors, SettingsModel settings) {
+    public SettingsView(List<TextEditor> textEditors, SettingsModel settings, ScriptEnvironment environment) {
+        this.environment = environment;
         this.settings = settings;
         this.textEditors = textEditors;
         this.setupAppearance();
@@ -82,6 +87,7 @@ public class SettingsView {
         this.deactivatePickJar();
         this.toggleArtifactButtonState();
         this.toggleInstalledArtifactButtonState();
+        this.saveInstalledArtifactBtn.setEnabled(false); // nothing has changed yet
         this.toggleRemoveImportButtonState();
     }
 
@@ -440,19 +446,46 @@ public class SettingsView {
         chooser.setFileFilter(new FileNameExtensionFilter(this.resourceBundle.getString("jar.file"), "jar"));
         if (chooser.showOpenDialog(this.view) == JFileChooser.APPROVE_OPTION) {
             this.installedArtifactModel.addElement(chooser.getSelectedFile().getPath());
-            this.saveInstalledArtifactBtn.setEnabled(true);
-        } else this.saveInstalledArtifactBtn.setEnabled(false);
+        }
     }
 
     private void addArtifact() {
-        try {
-            ArtifactModel dependency = this.controller.downloadArtifacts(this.getDependencyString());
-            String localArtifactPath = dependency.getLocalArtifactPath().toString();
-            if (!this.installedArtifactModel.contains(localArtifactPath))
-                this.installedArtifactModel.addElement(localArtifactPath);
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
+        String dependency = this.getDependencyString();
+        if (dependency == null) return;
+        this.inBackground(this.addArtifactButton, () -> this.controller.downloadArtifacts(dependency), artifact -> {
+            String path = artifact.getLocalArtifactPath().toString();
+            if (!this.installedArtifactModel.contains(path))
+                this.installedArtifactModel.addElement(path);
+        });
+    }
+
+    /**
+     * Network work must not run on the event thread, or the window freezes until it finishes.
+     */
+    private <T> void inBackground(JButton trigger, Callable<T> task, Consumer<T> onSuccess) {
+        trigger.setEnabled(false);
+        this.view.setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+        new SwingWorker<T, Void>() {
+            @Override
+            protected T doInBackground() throws Exception {
+                return task.call();
+            }
+
+            @Override
+            protected void done() {
+                trigger.setEnabled(true);
+                SettingsView.this.view.setCursor(Cursor.getDefaultCursor());
+                try {
+                    onSuccess.accept(this.get());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException e) {
+                    SettingsView.this.logger.error(e.getCause().toString(), e.getCause());
+                    JOptionPane.showMessageDialog(SettingsView.this.view, e.getCause().toString(),
+                            SettingsView.this.resourceBundle.getString("settings"), JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
     }
 
     private void removeArtifact() {
@@ -461,23 +494,22 @@ public class SettingsView {
 
     private void saveArtifacts() {
         List<String> artifacts = Collections.list(this.installedArtifactModel.elements());
-        if (!artifacts.isEmpty()) {
-            this.logger.debug(this.resourceBundle.getString("artifacts"), artifacts);
-            for (String artifact : artifacts)
-                EspressoPadController.getShell().addToClasspath(artifact);
-
-            this.handler.writeArtifactXml(artifacts);
-            JOptionPane.showMessageDialog(
-                    JOptionPane.getFrameForComponent(this.view),
-                    this.resourceBundle.getString("artifacts.added.to.classpath"),
-                    this.resourceBundle.getString("changes.saved"),
-                    JOptionPane.INFORMATION_MESSAGE
-            );
-        }
+        this.logger.debug(this.resourceBundle.getString("artifacts"), artifacts);
+        artifacts.forEach(this.environment::addToClasspath);
+        // An empty list is written too, so that removing the last artifact is remembered.
+        this.handler.writeArtifactXml(artifacts);
+        this.saveInstalledArtifactBtn.setEnabled(false);
+        JOptionPane.showMessageDialog(
+                JOptionPane.getFrameForComponent(this.view),
+                this.resourceBundle.getString("artifacts.added.to.classpath"),
+                this.resourceBundle.getString("changes.saved"),
+                JOptionPane.INFORMATION_MESSAGE
+        );
     }
 
-    private void addImport(String importString) {
-        if (importString != null && !importString.isBlank() && !this.importsModel.contains(importString)) {
+    private void addImport(String input) {
+        String importString = input == null ? "" : input.strip().replaceAll("^import\\s+|\\s*;+$", "");
+        if (!importString.isBlank() && !this.importsModel.contains(importString)) {
             this.importsModel.addElement(importString);
             this.importText.setText("");
             this.importText.requestFocusInWindow();
@@ -489,7 +521,9 @@ public class SettingsView {
     }
 
     private void saveImports() {
-        this.handler.writeImportXml(Collections.list(this.importsModel.elements()));
+        List<String> imports = Collections.list(this.importsModel.elements());
+        this.handler.writeImportXml(imports);
+        this.environment.updateImports(imports);
     }
 
     private void deactivatePickJar() {
@@ -513,38 +547,37 @@ public class SettingsView {
     }
 
     private void resolveArtifacts() {
-        String dependencyString = this.getDependencyString();
+        String dependency = this.getDependencyString();
         this.searchResultsModel.clear();
-        if (dependencyString != null && !dependencyString.isBlank()) {
-            ResolvedArtifact resolvedArtifact = this.controller.resolveArtifacts(dependencyString);
-            if (resolvedArtifact != null) {
-                this.searchResultsModel.addElement(
-                        String.format("%s - %s - %s", resolvedArtifact.getModel().getName(),
-                                resolvedArtifact.getModel().getDescription(), resolvedArtifact.getCoordinate()));
-                this.saveInstalledArtifactBtn.setEnabled(true);
-            } else {
-                this.searchResultsModel.addElement(
-                        String.format(this.resourceBundle.getString("no.results.found.for.s"), dependencyString)
-                );
-                this.saveInstalledArtifactBtn.setEnabled(false);
-            }
-        }
+        if (dependency == null) return;
+        this.inBackground(this.searchDependencyBtn, () -> this.controller.resolveArtifacts(dependency),
+                artifact -> this.showSearchResult(dependency, artifact));
     }
 
+    private void showSearchResult(String dependency, ResolvedArtifact artifact) {
+        this.searchResultsModel.addElement(artifact != null
+                ? String.format("%s - %s - %s", artifact.getModel().getName(),
+                artifact.getModel().getDescription(), artifact.getCoordinate())
+                : String.format(this.resourceBundle.getString("no.results.found.for.s"), dependency));
+        this.addArtifactButton.setEnabled(artifact != null);
+    }
+
+    /**
+     * Maven coordinates, groupId:artifactId[:extension[:classifier]]:version, or null if incomplete.
+     */
     private String getDependencyString() {
-        String dep = String.format("%s:%s:%s", this.groupIDText.getText(), this.artifactIDText.getText(),
-                this.versionText.getText());
-        if (!this.extensionText.getText().isBlank())
-            dep = String.format("%s:%s:%s:%s", this.groupIDText.getText(),
-                    this.artifactIDText.getText(), this.extensionText.getText(), this.versionText.getText());
-        if (!this.classifierText.getText().isBlank())
-            dep = String.format("%s:%s:%s:%s", this.groupIDText.getText(),
-                    this.artifactIDText.getText(), this.classifierText.getText(), this.versionText.getText());
-        if (!this.extensionText.getText().isBlank() && !this.classifierText.getText().isBlank())
-            dep = String.format("%s:%s:%s:%s:%s", this.groupIDText.getText(),
-                    this.artifactIDText.getText(), this.extensionText.getText(), this.classifierText.getText(),
-                    this.versionText.getText());
-        return dep;
+        String group = this.groupIDText.getText().strip();
+        String artifact = this.artifactIDText.getText().strip();
+        String version = this.versionText.getText().strip();
+        if (group.isEmpty() || artifact.isEmpty() || version.isEmpty()) return null;
+
+        String extension = this.extensionText.getText().strip();
+        String classifier = this.classifierText.getText().strip();
+        // A classifier can only be given after an extension.
+        if (!classifier.isEmpty() && extension.isEmpty()) extension = "jar";
+        return Stream.of(group, artifact, extension, classifier, version)
+                .filter(part -> !part.isEmpty())
+                .collect(Collectors.joining(":"));
     }
 
     private void toggleArtifactButtonState() {
@@ -556,9 +589,7 @@ public class SettingsView {
     }
 
     private void toggleInstalledArtifactButtonState() {
-        boolean notEmpty = this.searchResultsList.getModel().getSize() != 0;
-        this.removeInstalledArtifactBtn.setEnabled(notEmpty);
-        this.saveInstalledArtifactBtn.setEnabled(notEmpty);
+        this.removeInstalledArtifactBtn.setEnabled(!this.installedArtifactModel.isEmpty());
     }
 
     private class SearchResultsDataListener implements ListDataListener {
@@ -581,16 +612,19 @@ public class SettingsView {
     private class InstalledArtifactsDataListener implements ListDataListener {
         @Override
         public void intervalAdded(ListDataEvent e) {
+            SettingsView.this.saveInstalledArtifactBtn.setEnabled(true);
             SettingsView.this.toggleInstalledArtifactButtonState();
         }
 
         @Override
         public void intervalRemoved(ListDataEvent e) {
+            SettingsView.this.saveInstalledArtifactBtn.setEnabled(true);
             SettingsView.this.toggleInstalledArtifactButtonState();
         }
 
         @Override
         public void contentsChanged(ListDataEvent e) {
+            SettingsView.this.saveInstalledArtifactBtn.setEnabled(true);
             SettingsView.this.toggleInstalledArtifactButtonState();
         }
     }
