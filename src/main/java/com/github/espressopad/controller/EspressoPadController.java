@@ -40,7 +40,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class EspressoPadController implements ScriptEnvironment {
-    /** Only ever receives declarations, for autocomplete and documentation. User code runs elsewhere. */
+    /**
+     * Only ever receives declarations, for autocomplete and documentation. User code runs elsewhere.
+     */
     private final JShell analysisShell = JShell.builder().out(null).in(null).err(null).build();
     private final Logger logger = LoggerFactory.getLogger(EspressoPadController.class);
     private final JShellIntelligence intelligence = new JShellIntelligence(this.analysisShell);
@@ -73,7 +75,9 @@ public class EspressoPadController implements ScriptEnvironment {
         this.addDump(target);
     }
 
-    /** Makes dump(value) available to scripts without any import. */
+    /**
+     * Makes dump(value) available to scripts without any import.
+     */
     private void addDump(JShell target) {
         try {
             Path location = Path.of(Dump.class.getProtectionDomain().getCodeSource().getLocation().toURI());
@@ -99,28 +103,24 @@ public class EspressoPadController implements ScriptEnvironment {
             this.analysisShell.eval(String.format("import %s;", name));
     }
 
-    public void setupTextChangeListener(TextEditor textEditor) {
+    public void setupTextChangeListener(ViewModel viewModel) {
+        TextEditor textEditor = viewModel.getTextEditor();
         AutoCompletion ac = new AutoCompletion(this.provider);
         ac.setAutoCompleteEnabled(true);
         ac.setAutoActivationEnabled(true);
         ac.setShowDescWindow(true);
+        ac.setAutoCompleteSingleChoices(false);
         ac.setDescriptionWindowSize(480, 280);
         ac.install(textEditor);
         textEditor.addParser(new SyntaxNoticeParser(this.syntaxChecker));
-        textEditor.addCaretListener(event -> this.setupCaretChangeEvent(textEditor));
+        textEditor.addCaretListener(event -> this.setupCaretChangeEvent(viewModel));
         textEditor.getDocument().addDocumentListener(new DirtyStateListener(textEditor));
         this.setupHoverDocumentation(textEditor);
     }
 
-    private void setupCaretChangeEvent(TextEditor textEditor) {
-        textEditor.getViewModel()
-                .getStatusBar()
-                .setCharacterPosition(
-                        String.format(
-                                "%d:%d", textEditor.getCaretLineNumber() + 1,
-                                textEditor.getCaretOffsetFromLineStart() + 1
-                        )
-                );
+    private void setupCaretChangeEvent(ViewModel viewModel) {
+        TextEditor textEditor = viewModel.getTextEditor();
+        viewModel.getStatusBar().setCharacterPosition(String.format("%d:%d", textEditor.getCaretLineNumber() + 1, textEditor.getCaretOffsetFromLineStart() + 1));
     }
 
     private void setupHoverDocumentation(TextEditor textEditor) {

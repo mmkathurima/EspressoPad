@@ -1,5 +1,8 @@
 package com.github.espressopad.syntax;
 
+import org.apache.commons.lang3.builder.EqualsBuilder;
+import org.apache.commons.lang3.builder.HashCodeBuilder;
+
 /** A syntax problem at a position in the editor text. */
 public final class Problem {
     private final int offset;
@@ -25,7 +28,19 @@ public final class Problem {
     }
 
     @Override
-    public String toString() {
-        return this.offset + "+" + this.length + " " + this.message;
+    public boolean equals(Object o) {
+        return EqualsBuilder.reflectionEquals(this, o);
     }
+
+    @Override
+    public int hashCode() {
+        return HashCodeBuilder.reflectionHashCode(17, 37, this);
+    }
+
+    @Override
+    public String toString() {
+        return String.format("%d+%d %s", this.offset, this.length, this.message);
+    }
+
+
 }

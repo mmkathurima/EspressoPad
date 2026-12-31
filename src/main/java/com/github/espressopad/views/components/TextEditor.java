@@ -1,20 +1,13 @@
 package com.github.espressopad.views.components;
 
-import com.github.espressopad.models.ViewModel;
 import org.fife.ui.rsyntaxtextarea.RSyntaxTextArea;
 import org.fife.ui.rtextarea.RTextScrollPane;
 
 public class TextEditor extends RSyntaxTextArea {
-    private ViewModel viewModel;
-    private RTextScrollPane scrollPane;
+    private final RTextScrollPane scrollPane;
     private boolean dirty = false;
 
-    public TextEditor(ViewModel viewModel) {
-        this();
-        this.viewModel = viewModel;
-    }
-
-    private TextEditor() {
+    public TextEditor() {
         super();
         this.setBracketMatchingEnabled(true);
         this.setCloseCurlyBraces(true);
@@ -26,18 +19,11 @@ public class TextEditor extends RSyntaxTextArea {
         //this.setLineWrap(true);
         this.setMarkOccurrences(true);
         this.setAutoIndentEnabled(true);
+        this.scrollPane = new RTextScrollPane(this);
     }
 
     public RTextScrollPane getScrollPane() {
         return this.scrollPane;
-    }
-
-    public void setScrollPane(RTextScrollPane scrollPane) {
-        this.scrollPane = scrollPane;
-    }
-
-    public ViewModel getViewModel() {
-        return this.viewModel;
     }
 
     public boolean isDirty() {

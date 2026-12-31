@@ -84,20 +84,59 @@ public final class LexicalScan {
         char first = this.code.charAt(start);
         boolean textBlock = this.code.startsWith("\"\"\"", start);
         String quote = textBlock ? "\"\"\"" : String.valueOf(first);
-        String kind = textBlock ? "Text block" : first == '"' ? "String literal" : "Character literal";
+        String kind = textBlock ? "Text block"
+                : first == '"' ? "String literal" : "Character literal";
+
         int length = this.code.length();
         int i = start + quote.length();
+
         while (i < length && !this.code.startsWith(quote, i)) {
-            if (!textBlock && this.code.charAt(i) == '\n') {
-                this.problems.add(new Problem(start, i - start, kind + " is not closed on this line"));
+            char c = this.code.charAt(i);
+
+            if (!textBlock && c == '\n') {
+                this.problems.add(new Problem(start, i - start,
+                        kind + " is not closed on this line"));
                 return i;
             }
-            i += this.code.charAt(i) == '\\' ? 2 : 1;
+
+            if (c == '\\') {
+                if (i + 1 >= length) {
+                    this.unterminated(start, length - start,
+                            kind + " is never closed: expected " + quote);
+                    return length;
+                }
+
+                char escaped = this.code.charAt(i + 1);
+
+                if (escaped == 'u') {
+                    int j = i + 2;
+                    while (j < length && this.code.charAt(j) == 'u') {
+                        j++;
+                    }
+                    if (j + 4 > length
+                        || !this.code.substring(j, j + 4).matches("[0-9a-fA-F]{4}")) {
+                        this.problems.add(new Problem(i, Math.min(6, length - i),
+                                "Malformed unicode escape: expected \\uXXXX"));
+                    }
+                } else if ("btnfr\"'\\s".indexOf(escaped) < 0
+                           && !(escaped >= '0' && escaped <= '7')) {
+                    this.problems.add(new Problem(i, 2,
+                            "Illegal escape character '\\" + escaped + "'"));
+                }
+
+                i += 2;
+                continue;
+            }
+
+            i++;
         }
+
         if (i >= length) {
-            this.unterminated(start, length - start, kind + " is never closed: expected " + quote);
+            this.unterminated(start, length - start,
+                    kind + " is never closed: expected " + quote);
             return length;
         }
+
         return i + quote.length();
     }
 

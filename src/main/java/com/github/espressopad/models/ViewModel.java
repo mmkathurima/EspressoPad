@@ -8,63 +8,36 @@ import javax.swing.*;
 import java.nio.file.Path;
 
 public class ViewModel {
-    private JPanel tab;
-    private TextEditor textEditor;
-    private XHTMLPanel resultView;
-    private StatusBar statusBar;
-    private Path backingFile = null;
+    private final JPanel tab;
+    private final TextEditor textEditor;
+    private final XHTMLPanel resultView;
+    private final StatusBar statusBar;
+    private Path backingFile;
     private String title;
 
-    public ViewModel() {
-        this(null, null, null, null, null);
-    }
-
-    private ViewModel(JPanel tab, TextEditor textEditor, XHTMLPanel resultView, StatusBar statusBar, String title) {
-        this.setTextEditor(textEditor);
-        this.setResultView(resultView);
-        this.setStatusBar(statusBar);
-        this.setTitle(title);
-        this.setTab(tab);
+    public ViewModel(JPanel tab, TextEditor textEditor, XHTMLPanel resultView, StatusBar statusBar, Path backingFile, String title) {
+        this.tab = tab;
+        this.textEditor = textEditor;
+        this.resultView = resultView;
+        this.statusBar = statusBar;
+        this.backingFile = backingFile;
+        this.title = title;
     }
 
     public JPanel getTab() {
         return this.tab;
     }
 
-    public void setTab(JPanel tab) {
-        if (tab == null)
-            tab = new JPanel();
-        this.tab = tab;
-    }
-
     public TextEditor getTextEditor() {
         return this.textEditor;
-    }
-
-    public void setTextEditor(TextEditor textEditor) {
-        if (textEditor == null)
-            textEditor = new TextEditor(this);
-        this.textEditor = textEditor;
     }
 
     public XHTMLPanel getResultView() {
         return this.resultView;
     }
 
-    public void setResultView(XHTMLPanel resultView) {
-        if (resultView == null)
-            resultView = new XHTMLPanel();
-        this.resultView = resultView;
-    }
-
     public StatusBar getStatusBar() {
         return this.statusBar;
-    }
-
-    public void setStatusBar(StatusBar statusBar) {
-        if (statusBar == null)
-            statusBar = new StatusBar();
-        this.statusBar = statusBar;
     }
 
     public Path getBackingFile() {

@@ -12,9 +12,8 @@ import javax.tools.StandardJavaFileManager;
 import javax.tools.ToolProvider;
 import java.io.IOException;
 import java.net.URI;
-import java.util.Collections;
-import java.util.List;
-import java.util.Locale;
+import java.util.*;
+import java.util.stream.Collectors;
 
 /**
  * Finds syntax errors in a JShell script without running or compiling it to classes.
@@ -65,47 +64,80 @@ public final class SyntaxChecker {
     }
 
     private static List<Problem> parse(String snippet, int offset, int textLength) {
-        Diagnostic<? extends JavaFileObject> best = null;
+        List<Diagnostic<? extends JavaFileObject>> best = null;
+        String[] bestWrapper = null;
         long bestPosition = -1;
+
         for (String[] wrapper : WRAPPERS) {
-            Diagnostic<? extends JavaFileObject> error = firstError(wrapper[0] + snippet + wrapper[1]);
-            if (error == null) {
+            List<Diagnostic<? extends JavaFileObject>> errors =
+                    errors(wrapper[0] + snippet + wrapper[1]);
+            if (errors.isEmpty()) {
                 return Collections.emptyList();
             }
-            // The wrapper that got furthest is the one that matches what the user meant.
-            long position = error.getPosition() - wrapper[0].length();
-            if (position > bestPosition) {
-                best = error;
-                bestPosition = position;
+
+            long furthest = errors.stream()
+                    .mapToLong(d -> Math.max(0, d.getPosition() - wrapper[0].length()))
+                    .max()
+                    .orElse(0);
+
+            if (furthest > bestPosition) {
+                bestPosition = furthest;
+                best = errors;
+                bestWrapper = wrapper;
             }
         }
+
         if (best == null) {
             return Collections.emptyList();
         }
-        int inSnippet = (int) Math.min(bestPosition, snippet.stripTrailing().length());
-        int start = Math.max(0, Math.min(offset + inSnippet, textLength - 1));
-        return Collections.singletonList(new Problem(start, 1, best.getMessage(Locale.getDefault())));
+
+        List<Problem> problems = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+
+        for (Diagnostic<? extends JavaFileObject> d : best) {
+            long pos = d.getPosition() == Diagnostic.NOPOS
+                    ? 0
+                    : d.getPosition() - bestWrapper[0].length();
+            long end = d.getEndPosition() == Diagnostic.NOPOS
+                    ? pos + 1
+                    : d.getEndPosition() - bestWrapper[0].length();
+
+            int inSnippet = (int) Math.max(0, Math.min(pos, snippet.length()));
+            int start = Math.max(0, Math.min(offset + inSnippet, textLength - 1));
+            int length = (int) Math.max(1, Math.min(end - pos, textLength - start));
+
+            String message = d.getMessage(Locale.getDefault());
+            String key = start + ":" + length + ":" + message;
+            if (seen.add(key)) {
+                problems.add(new Problem(start, length, message));
+            }
+        }
+        return problems;
     }
 
-    private static Diagnostic<? extends JavaFileObject> firstError(String source) {
-        JavaFileObject file = new SimpleJavaFileObject(URI.create("string:///W__.java"), JavaFileObject.Kind.SOURCE) {
+    private static List<Diagnostic<? extends JavaFileObject>> errors(String source) {
+        JavaFileObject file = new SimpleJavaFileObject(
+                URI.create("string:///W__.java"), JavaFileObject.Kind.SOURCE) {
             @Override
             public CharSequence getCharContent(boolean ignoreEncodingErrors) {
                 return source;
             }
         };
+
         DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
         JavacTask task = (JavacTask) COMPILER.getTask(
-                null, FILE_MANAGER, diagnostics, Collections.singleton("-proc:none"), null, Collections.singleton(file));
+                null, FILE_MANAGER, diagnostics,
+                Collections.singleton("-proc:none"), null, Collections.singleton(file));
+
         try {
             task.parse();
         } catch (IOException e) {
-            return null; // in-memory source; nothing sensible to report
+            return Collections.emptyList();
         }
+
         return diagnostics.getDiagnostics()
                 .stream()
                 .filter(d -> d.getKind() == Diagnostic.Kind.ERROR)
-                .findFirst()
-                .orElse(null);
+                .collect(Collectors.toList());
     }
 }

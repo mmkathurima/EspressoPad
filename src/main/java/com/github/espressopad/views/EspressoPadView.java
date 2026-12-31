@@ -15,12 +15,14 @@ import com.github.espressopad.models.ViewModel;
 import com.github.espressopad.utils.SerializationUtilities;
 import com.github.espressopad.utils.Utilities;
 import com.github.espressopad.views.components.FileTree;
+import com.github.espressopad.views.components.StatusBar;
 import com.github.espressopad.views.components.TextEditor;
+import com.github.espressopad.views.components.tab.DnDTabbedPane;
 import org.fife.ui.rsyntaxtextarea.Theme;
-import org.fife.ui.rtextarea.RTextScrollPane;
 import org.kordamp.ikonli.fontawesome5.FontAwesomeRegular;
 import org.kordamp.ikonli.fontawesome5.FontAwesomeSolid;
 import org.kordamp.ikonli.swing.FontIcon;
+import org.xhtmlrenderer.simple.XHTMLPanel;
 
 import javax.swing.*;
 import javax.swing.border.CompoundBorder;
@@ -40,7 +42,7 @@ import java.util.stream.Collectors;
 public class EspressoPadView extends JPanel {
     private final EspressoPadController controller = new EspressoPadController();
     private static final AtomicInteger tabCounter = new AtomicInteger(1);
-    private final JTabbedPane tabPane = new JTabbedPane();
+    private final DnDTabbedPane tabPane = new DnDTabbedPane();
     private final JToolBar toolBar = new JToolBar();
     private final JMenuBar menuBar = new JMenuBar();
     private JButton runBtn;
@@ -56,6 +58,7 @@ public class EspressoPadView extends JPanel {
     private final ResourceBundle resourceBundle = ResourceBundle.getBundle("messages", Locale.getDefault());
     private FileTree fileTree;
     private final Color activeTabColor = new Color(0x7A8A99);
+
 
     public EspressoPadView(JFrame frame) {
         this.frame = frame;
@@ -372,7 +375,8 @@ public class EspressoPadView extends JPanel {
     }
 
     private void run() {
-        this.controller.run(this.getCurrentView(),
+        this.controller.run(
+                this.getCurrentView(),
                 new AbstractButton[]{this.runBtn, this.runMenuItem},
                 new AbstractButton[]{this.stopBtn, this.stopMenuItem});
     }
@@ -400,10 +404,11 @@ public class EspressoPadView extends JPanel {
     }
 
     private void createTab() {
-        ViewModel model = new ViewModel();
-        model.setTitle(this.viewModels.isEmpty()
-                ? this.resourceBundle.getString("tab1")
-                : String.format(this.resourceBundle.getString("tab.d"), tabCounter.incrementAndGet()));
+        ViewModel model = new ViewModel(
+                new JPanel(), new TextEditor(), new XHTMLPanel(), new StatusBar(), null,
+                this.viewModels.isEmpty() ? this.resourceBundle.getString("tab1")
+                        : String.format(this.resourceBundle.getString("tab.d"), tabCounter.incrementAndGet())
+        );
         this.setupTab(model);
         this.setupTextEditorAppearance(model.getTextEditor());
         this.addTab(model);
@@ -416,7 +421,7 @@ public class EspressoPadView extends JPanel {
         // The "+" tab is added after the first document, so every later tab goes in front of it.
         int index = this.viewModels.isEmpty() ? 0 : this.tabPane.getTabCount() - 1;
         this.viewModels.add(model);
-        this.controller.setupTextChangeListener(model.getTextEditor());
+        this.controller.setupTextChangeListener(model);
 
         boolean wasIgnoring = this.ignoreTabChanges;
         this.ignoreTabChanges = true;
@@ -442,9 +447,7 @@ public class EspressoPadView extends JPanel {
         colors.put(Priority.CLIENT, "title.active.right", this.activeTabColor);
         SplitDockStation station = new SplitDockStation();
         frontend.addRoot("root", station);
-        RTextScrollPane scrollPane = new RTextScrollPane(model.getTextEditor());
-        model.getTextEditor().setScrollPane(scrollPane);
-        DefaultDockable textDock = Utilities.createDockable(scrollPane, model.getTitle());
+        DefaultDockable textDock = Utilities.createDockable(model.getTextEditor().getScrollPane(), model.getTitle());
         frontend.addDockable("document", textDock);
         model.getTab().putClientProperty("document.dockable", textDock);
         frontend.setHideable(textDock, false);
@@ -484,9 +487,7 @@ public class EspressoPadView extends JPanel {
             return;
         }
 
-        ViewModel model = new ViewModel();
-        model.setBackingFile(path);
-        model.setTitle(this.titleFor(path, model));
+        ViewModel model = new ViewModel(new JPanel(), new TextEditor(), new XHTMLPanel(), new StatusBar(), path, this.titleFor(path, null));
         this.setupTab(model);
         TextEditor textEditor = model.getTextEditor();
         textEditor.setText(content);
@@ -516,14 +517,19 @@ public class EspressoPadView extends JPanel {
     }
 
     private void addTabButton() {
-        this.tabPane.addTab(null, FontIcon.of(FontAwesomeSolid.PLUS, 12), new JPanel());
+        JPanel addButton = new JPanel();
+        addButton.putClientProperty(DnDTabbedPane.ADD_TAB_BUTTON, Boolean.TRUE);
+        this.tabPane.addTab(null, FontIcon.of(FontAwesomeSolid.PLUS, 12), addButton);
         this.tabPane.getModel().addChangeListener(this::tabStateChanged);
     }
 
     private void tabStateChanged(ChangeEvent e) {
-        if (!this.ignoreTabChanges && this.tabPane.getSelectedIndex() == this.tabPane.getTabCount() - 1) {
-            this.createTab();
+        if (this.ignoreTabChanges
+            || this.tabPane.isDragging()
+            || this.tabPane.getSelectedIndex() != this.tabPane.getTabCount() - 1) {
+            return;
         }
+        this.createTab();
     }
 
     private void saveFile() {
